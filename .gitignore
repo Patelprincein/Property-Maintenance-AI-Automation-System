@@ -1,0 +1,26 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Operating System Files
+*.DS_Store
+Thumbs.db
+db.db
+desktop.ini
+
+# IDEs and editors
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Local Environment / Credentials
+.env
+.env.local
+.env.*
+credentials.json
+client_secret.json
+
+# n8n local files (if any)
+.n8n/

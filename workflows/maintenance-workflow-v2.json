@@ -1,0 +1,665 @@
+{
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "495da842-6e2b-46fe-b9f0-16b76b225350",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -2384,
+        32
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "1-TGs9Ha9vehXBLK2qfT2qb6Cibk92L4QQBEByT8zXOE",
+          "mode": "list",
+          "cachedResultName": "PAF-2026 Contractor Directory",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1-TGs9Ha9vehXBLK2qfT2qb6Cibk92L4QQBEByT8zXOE/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1-TGs9Ha9vehXBLK2qfT2qb6Cibk92L4QQBEByT8zXOE/edit#gid=0"
+        },
+        "options": {}
+      },
+      "id": "99daf0c1-3eb0-4d3a-9358-4ff37fa0b62b",
+      "name": "Read Contractor Directory",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -2208,
+        -240
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "blp6UfCxTaYOTqJw",
+          "name": "Google Sheets account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "language": "pythonNative",
+        "pythonCode": "# n8n Python Code Node \u2014 NO IMPORTS \u2014 paste this directly into your Code node\n# Language: Python (pythonNative)\n\n# Define constants for prefix cleanups and junk filters\nUNIT_PREFIXES = [\"unit\", \"apt.\", \"apt\", \"apartment\", \"suite\", \"flat\", \"room\"]\nJUNK = {\"n/a\", \"na\", \"none\", \"nil\", \"null\", \"-\", \"--\", \"tbd\", \"unknown\", \"?\"}\nMAX_DESC = 1500\n\n\ndef clean(v):\n    \"\"\"Helper to convert to string and strip whitespace.\"\"\"\n    return str(v).strip() if v is not None else \"\"\n\n\ndef extract_unit(name):\n    \"\"\"Extract unit number from tenant name field using string ops only.\"\"\"\n    if not name:\n        return \"\"\n    low = name.strip().lower()\n\n    # Handle '#405' style\n    if low.startswith(\"#\"):\n        rest = low[1:].strip()\n        if rest:\n            parts = rest.split()\n            return parts[0].upper()\n        return \"\"\n\n    # Handle 'unit 214', 'apt 5B', 'apt. #3', etc.\n    for prefix in UNIT_PREFIXES:\n        if low.startswith(prefix):\n            rest = low[len(prefix):].strip()\n            # skip optional '#' after prefix\n            if rest.startswith(\"#\"):\n                rest = rest[1:].strip()\n            parts = rest.split()\n            if parts and parts[0]:\n                return parts[0].upper()\n\n    return \"\"\n\n\ndef has_digit(s):\n    \"\"\"Check if the string contains at least one digit.\"\"\"\n    for c in s:\n        if c.isdigit():\n            return True\n    return False\n\n\ndef valid_unit(u):\n    \"\"\"Validate if the unit identifier is realistic and not junk.\"\"\"\n    u = u.strip()\n    if not u or u.lower() in JUNK:\n        return False\n    return has_digit(u) and len(u) <= 10\n\n\ndef valid_email(e):\n    \"\"\"Basic email check using string methods \u2014 no regex.\"\"\"\n    if not e or \" \" in e:\n        return False\n    at_pos = e.find(\"@\")\n    if at_pos < 1:\n        return False\n    domain = e[at_pos + 1:]\n    if not domain or \".\" not in domain:\n        return False\n    parts = domain.split(\".\")\n    if any(len(p) == 0 for p in parts):\n        return False\n    return True\n\n\nresult = []\nmissing_info = []\n\n# _items is the special global variable containing inputs in the n8n Python node\nfor item in _items:\n    row = item[\"json\"]\n    \n    # Retrieve and clean inputs using capitalized keys expected by the spreadsheet/workflow\n    tn = clean(row.get(\"Tenant Name\", \"\"))\n    un = clean(row.get(\"Unit Number\", \"\"))\n    ce = clean(row.get(\"Contact Email\", \"\")).lower()  # Normalize email to lowercase\n    desc = clean(row.get(\"Request Description\", \"\"))\n    ts = clean(row.get(\"Submission Timestamp\", \"\"))\n    pt = clean(row.get(\"Preferred Contact Time\", \"\"))\n    pr = clean(row.get(\"Previously Reported?\") or row.get(\"Previously Reported? \", \"\"))\n\n    # Attempt to extract unit if it was mistakenly typed in the Tenant Name field\n    ext = extract_unit(tn)\n    if ext and not valid_unit(un):\n        un = ext\n        tn = \"\"  # Clear the tenant name if it was just the unit number\n\n    # Clean up unit number if it matches known junk strings\n    if un.lower().strip() in JUNK:\n        un = \"\"\n        \n    # Clean up email if it doesn't look like a valid format\n    if ce and not valid_email(ce):\n        ce = \"\"\n\n    # Truncate request description to prevent overflow/payload limit issues\n    if len(desc) > MAX_DESC:\n        desc = desc[:MAX_DESC] + \"... [truncated]\"\n\n    # Reconstruct the cleaned record with capitalized keys for downstream nodes\n    rec = {\n        \"Submission Timestamp\": ts,\n        \"Tenant Name\": tn,\n        \"Unit Number\": un,\n        \"Request Description\": desc,\n        \"Contact Email\": ce,\n        \"Preferred Contact Time\": pt,\n        \"Previously Reported?\": pr,\n    }\n\n    # Route records based on validation checks\n    if un == \"\":\n        rec[\"reason\"] = \"Missing unit\"\n        if ce == \"\":\n            rec[\"reason\"] = \"Missing unit and contact\"\n        missing_info.append(rec)\n    elif not valid_unit(un):\n        rec[\"reason\"] = \"Vague unit/location\"\n        missing_info.append(rec)\n    else:\n        result.append(rec)\n\n# Return standard n8n format split out arrays\nreturn [{\"json\": {\"result\": result, \"missing_info\": missing_info}}]\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1968,
+        208
+      ],
+      "id": "1feea2e6-f4de-4f62-aff8-216dc72f7295",
+      "name": "Code in Python"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "1uRPEnJZqz553a_zQsXae5chn6z2ZKiF3Uf_M_p7e7Ug",
+          "mode": "list",
+          "cachedResultName": "PAF-2026 Maintenance Inbox",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1uRPEnJZqz553a_zQsXae5chn6z2ZKiF3Uf_M_p7e7Ug/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1uRPEnJZqz553a_zQsXae5chn6z2ZKiF3Uf_M_p7e7Ug/edit#gid=0"
+        },
+        "options": {}
+      },
+      "id": "c8488c2b-3b30-475e-906b-beaf8ea2404e",
+      "name": "Read Maintenance Inbox",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -2192,
+        208
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "blp6UfCxTaYOTqJw",
+          "name": "Google Sheets account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "result",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        -1728,
+        128
+      ],
+      "id": "c9ffb260-6ec1-4ce9-a26f-68b2d5c8d8df",
+      "name": "Result"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "missing_info",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        -1744,
+        416
+      ],
+      "id": "8333fb46-20b2-4d98-a13d-8ecf493a6796",
+      "name": "Missing Info"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "{\n  \"Content-Type\": \"application/json\",\n  \"Authorization\": \"Bearer YOUR_GEMINI_API_KEY\"\n}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gemini-3-flash-preview\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a property management assistant. Return only valid JSON.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"You are a property management assistant. Classify the following maintenance request.\\n\\nRequest: {{ $json[\\\"Request Description\\\"] }} \\n\\nReturn a JSON object with exactly these fields:\\n- urgency: either 'Emergency' or 'Standard'\\n- trade_type: one of 'Plumbing', 'Electrical', 'HVAC', 'General', 'Appliance', 'Roofing/Structure'\\n- reasoning: one sentence explaining your urgency classification\\n\\nReturn only valid JSON. No preamble or explanation outside the JSON object.\"\n    }\n  ]\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -1184,
+        112
+      ],
+      "id": "6e63e66c-c469-4441-b6dc-9ff1359af3b7",
+      "name": "HTTP Request1"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -1456,
+        -16
+      ],
+      "id": "61674279-a3bf-4be2-ad4f-e52cc765b091",
+      "name": "Loop Over Items"
+    },
+    {
+      "parameters": {
+        "jsCode": "let raw = $input.first().json.choices?.[0]?.message?.content || \"\";\nraw = String(raw).trim();\nraw = raw.replace(/^```json\\s*/i, \"\").replace(/^```\\s*/i, \"\").replace(/\\s*```$/, \"\");\n\nlet parsed;\ntry {\n  parsed = JSON.parse(raw);\n} catch (error) {\n  return [\n    {\n      json: {\n        urgency: \"Standard\",\n        trade_type: \"General\",\n        reasoning: \"Model response could not be parsed.\",\n        parse_error: true,\n        raw_response: raw\n      }\n    }\n  ];\n}\n\nreturn [\n  {\n    json: {\n      urgency: parsed.urgency || \"Standard\",\n      trade_type: parsed.trade_type || \"General\",\n      reasoning: parsed.reasoning || \"\",\n      parse_error: false\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -992,
+        112
+      ],
+      "id": "1ce1ef14-e37a-4309-88ca-6cf9ec0c851a",
+      "name": "Code in JavaScript1"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -784,
+        -32
+      ],
+      "id": "98f9fd6d-6aee-4cb6-b932-5c80ba2a045b",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "55470be1-24cb-4365-875a-7ef9c1216612",
+              "name": "submission_timestamp",
+              "value": "={{ $json[\"Submission Timestamp\"] }}",
+              "type": "string"
+            },
+            {
+              "id": "9e205a87-3ae1-4cda-8f48-ac6685b57b4d",
+              "name": "tenant_name",
+              "value": "={{ $json[\"Tenant Name\"] }}",
+              "type": "string"
+            },
+            {
+              "id": "275cb320-9001-48da-8ec2-c67a4c14246b",
+              "name": "unit_number",
+              "value": "={{ $json[\"Unit Number\"] }}",
+              "type": "string"
+            },
+            {
+              "id": "2e6eb1a0-cba4-4200-bf1c-cdf903a69690",
+              "name": "request_description",
+              "value": "={{ $json[\"Request Description\"] }}",
+              "type": "string"
+            },
+            {
+              "id": "32737ae4-5371-4f94-acb9-797e9d7cbdb1",
+              "name": "contact_email",
+              "value": "={{ $json[\"Contact Email\"] }}",
+              "type": "string"
+            },
+            {
+              "id": "0bb70142-b0fb-4873-8adc-5d7737681f43",
+              "name": "preferred_contact_time",
+              "value": "={{ $json[\"Preferred Contact Time\"] }}",
+              "type": "string"
+            },
+            {
+              "id": "03cecab8-a6bd-4203-b632-35d15f13a912",
+              "name": "previously_reported",
+              "value": "={{ $json[\"Previously Reported?\"] }}",
+              "type": "string"
+            },
+            {
+              "id": "77690e6e-22e3-4677-bdb1-d5d69a15d031",
+              "name": "urgency",
+              "value": "={{ $json.urgency }}",
+              "type": "string"
+            },
+            {
+              "id": "0211c6a5-57b6-4b20-a60e-e39fdb8c8849",
+              "name": "trade_type",
+              "value": "={{ $json.trade_type }}",
+              "type": "string"
+            },
+            {
+              "id": "f1af4c85-3d66-4717-b18b-e7222ff9a9de",
+              "name": "reasoning",
+              "value": "={{ $json.reasoning }}",
+              "type": "string"
+            },
+            {
+              "id": "6c7726db-e9cd-45db-a8f8-8505f2a43020",
+              "name": "parse_error",
+              "value": "={{ $json.parse_error || false }}",
+              "type": "boolean"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -576,
+        -128
+      ],
+      "id": "b545aaf6-0121-4ab8-bb24-5262487672b4",
+      "name": "Edit Fields"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -336,
+        -224
+      ],
+      "id": "91814530-a7b8-482f-98b2-59c370d3e78a",
+      "name": "Merge1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all().map(item => item.json);\n\nconst request = items.find(item => item.trade_type && item.urgency);\nconst contractors = items.filter(item => item[\"Trade Type\"] && item[\"Priority Tier\"]);\n\nif (!request) {\n  return [\n    {\n      json: {\n        error: \"No classified maintenance request found.\"\n      }\n    }\n  ];\n}\n\nconst normalize = (value) =>\n  String(value || \"\")\n    .toLowerCase()\n    .replace(/\\s+/g, \"\")\n    .replace(/[\\/-]/g, \"\")\n    .trim();\n\nconst requestTrade = normalize(request.trade_type);\nconst requestUrgency = normalize(request.urgency);\n\nconst exactMatch = contractors.find(contractor =>\n  normalize(contractor[\"Trade Type\"]) === requestTrade &&\n  normalize(contractor[\"Priority Tier\"]) === requestUrgency\n);\n\nconst fallbackMatch = contractors.find(contractor =>\n  normalize(contractor[\"Trade Type\"]) === requestTrade\n);\n\nconst match = exactMatch || fallbackMatch || null;\n\nreturn [\n  {\n    json: {\n      ...request,\n      contractor_found: !!match,\n      contractor_match_type: exactMatch ? \"exact\" : fallbackMatch ? \"trade_only_fallback\" : \"none\",\n      contractor_id: match ? match[\"Contractor ID\"] : \"\",\n      contractor_name: match ? match[\"Contractor Name\"] : \"\",\n      contractor_email: match ? match[\"Contact Email\"] : \"\",\n      contractor_phone: match ? match[\"Phone\"] : \"\",\n      contractor_priority_tier: match ? match[\"Priority Tier\"] : \"\",\n      contractor_response_time: match ? match[\"Average Response Time\"] : \"\",\n      contractor_notes: match ? match[\"Notes\"] : \"\"\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -432,
+        80
+      ],
+      "id": "9cba1f3b-a930-406e-9d87-1c7aea5da75b",
+      "name": "Code in JavaScript2"
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "1QiGFq1FMedhY1afhW4TqbqoFKCRJJwkJ6Q8ozua7A0k",
+          "mode": "list",
+          "cachedResultName": "Output Log ",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1QiGFq1FMedhY1afhW4TqbqoFKCRJJwkJ6Q8ozua7A0k/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1QiGFq1FMedhY1afhW4TqbqoFKCRJJwkJ6Q8ozua7A0k/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Log ID": "={{ \"LOG-\" + ($json.submission_timestamp || \"no-ts\") + \"-\" + ($json.unit_number || \"no-unit\") }}",
+            "Processed Timestamp": "={{$now}}",
+            "Tenant Name": "={{ $json.tenant_name }}",
+            "Unit Number": "={{ $json.unit_number }}",
+            "Classified Trade Type": "={{ $json.trade_type }}",
+            "Urgency Level": "={{ $json.urgency }}",
+            "Urgency Reasoning": "={{ $json.reasoning }}",
+            "Assigned Contractor ID": "={{ $json.contractor_id }}",
+            "Assigned Contractor Name": "={{ $json.contractor_name }}",
+            "Duplicate Detected?": "=Not Checked",
+            "Notification Sent To": "={{ $json.contractor_email }}",
+            "Notification Timestamp": "={{$now.toFormat(\"yyyy-MM-dd HH:mm\")}}",
+            "Notification Method": "=Planned Email",
+            "Workflow Status": "={{$json.contractor_found ? \"Completed\" : \"Error - No Contractor Match\"}}",
+            "Error Notes": "={{ $json.parse_error ? \"AI response parse failed.\" : ($json.contractor_found ? \"\" : \"No matching contractor found for the classified trade type and urgency level.\") }}"
+          },
+          "matchingColumns": [
+            "Log ID"
+          ],
+          "schema": [
+            {
+              "id": "Log ID",
+              "displayName": "Log ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Source Row (Inbox)",
+              "displayName": "Source Row (Inbox)",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "Processed Timestamp",
+              "displayName": "Processed Timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Tenant Name",
+              "displayName": "Tenant Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Unit Number",
+              "displayName": "Unit Number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Classified Trade Type",
+              "displayName": "Classified Trade Type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Urgency Level",
+              "displayName": "Urgency Level",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Urgency Reasoning",
+              "displayName": "Urgency Reasoning",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Duplicate Detected?",
+              "displayName": "Duplicate Detected?",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Assigned Contractor ID",
+              "displayName": "Assigned Contractor ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Assigned Contractor Name",
+              "displayName": "Assigned Contractor Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Notification Sent To",
+              "displayName": "Notification Sent To",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Notification Timestamp",
+              "displayName": "Notification Timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Notification Method",
+              "displayName": "Notification Method",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Workflow Status",
+              "displayName": "Workflow Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Error Notes",
+              "displayName": "Error Notes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -48,
+        144
+      ],
+      "id": "6cf2f9b7-b3c7-4923-a27e-f63d0957d91c",
+      "name": "Append or update row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "blp6UfCxTaYOTqJw",
+          "name": "Google Sheets account 2"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Read Maintenance Inbox",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read Contractor Directory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Contractor Directory": {
+      "main": [
+        [
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in Python": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Missing Info",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Maintenance Inbox": {
+      "main": [
+        [
+          {
+            "node": "Code in Python",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Result": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request1": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [],
+        [
+          {
+            "node": "HTTP Request1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript1": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields": {
+      "main": [
+        [
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge1": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript2": {
+      "main": [
+        [
+          {
+            "node": "Append or update row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append or update row in sheet": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "bf4a04fcc9a990a515b6fe0c080b0f980e4ab54a0d4854a04bab73c3139af572"
+  }
+}
